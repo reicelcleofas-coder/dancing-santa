@@ -1,0 +1,330 @@
+import base64
+import glob
+import os
+
+SEARCH_FOLDERS = [
+    os.path.dirname(os.path.abspath(__file__)),
+    "/storage/emulated/0/Download",
+    "/storage/emulated/0/Pictures",
+    "/storage/emulated/0/DCIM/Camera",
+]
+
+img_path = None
+for target in ("face", "santa"):
+    for folder in SEARCH_FOLDERS:
+        if os.path.exists(folder):
+            for ext in (".png", ".jpg", ".jpeg", ".PNG", ".JPG", ".JPEG"):
+                matches = glob.glob(os.path.join(folder, target + ext))
+                if matches:
+                    img_path = max(matches, key=os.path.getmtime)
+                    break
+        if img_path:
+            break
+    if img_path:
+        break
+
+if not img_path:
+    print("ERROR: Could not find 'face' or 'santa' image in Download!")
+    raise SystemExit
+
+ext = os.path.splitext(img_path)[1].lower().replace(".", "")
+mime = "image/png" if ext == "png" else "image/jpeg"
+with open(img_path, "rb") as f:
+    b64_data = base64.b64encode(f.read()).decode("utf-8")
+data_uri = f"data:{mime};base64,{b64_data}"
+
+html_template = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Dancing Santa Greeting</title>
+<style>
+  * {{ margin: 0; padding: 0; box-sizing: border-box; user-select: none; -webkit-user-select: none; }}
+  body {{ background: #122448; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; }}
+  canvas {{ display: block; width: 100vw; height: 100vh; touch-action: manipulation; }}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W, H, SCALE, HEAD_SIZE, groundY, santaX;
+
+const faceImg = new Image();
+faceImg.src = "{data_uri}";
+
+function resize() {{
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+  SCALE = Math.min(W, H) / 720;
+  HEAD_SIZE = 155 * SCALE;
+  groundY = H * 0.78;
+  if (!santaX) santaX = W / 2;
+}}
+window.addEventListener('resize', resize);
+resize();
+
+// --- WEB AUDIO SYNTHESIZER (JINGLE BELLS + HO HO HO) ---
+let audioCtx = null;
+let musicStarted = false;
+let jingleTimer = null;
+
+function initAudio() {{
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  if (!musicStarted) {{
+    musicStarted = true;
+    playJingleBellsLoop();
+  }}
+}}
+
+function playTone(freq, startTime, duration, vol = 0.12) {{
+  if (!audioCtx || freq <= 0) return;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(freq, startTime);
+  gain.gain.setValueAtTime(0.001, startTime);
+  gain.gain.linearRampToValueAtTime(vol, startTime + 0.03);
+  gain.gain.exponentialRampToValueAtTime(0.001, startTime + duration);
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  osc.start(startTime);
+  osc.stop(startTime + duration + 0.02);
+}}
+
+function playJingleBellsLoop() {{
+  const E5=659.25, D5=587.33, C5=523.25, G5=783.99, F5=698.46;
+  const q = 0.25, h = 0.50, w = 0.90;
+  const notes = [
+    [E5,q],[E5,q],[E5,h],
+    [E5,q],[E5,q],[E5,h],
+    [E5,q],[G5,q],[C5,q*1.3],[D5,q*0.7],[E5,w],
+    [F5,q],[F5,q],[F5,q*1.3],[F5,q*0.7],
+    [F5,q],[E5,q],[E5,q],[E5,q*0.6],[E5,q*0.6],
+    [G5,q],[G5,q],[F5,q],[D5,q],[C5,w]
+  ];
+  let t = audioCtx.currentTime + 0.05;
+  notes.forEach(([f, d]) => {{
+    playTone(f, t, d * 0.92, 0.10);
+    t += d + 0.04;
+  }});
+  const totalMs = (t - audioCtx.currentTime + 0.3) * 1000;
+  jingleTimer = setTimeout(playJingleBellsLoop, totalMs);
+}}
+
+function playHoHoHo() {{
+  initAudio();
+  const now = audioCtx.currentTime;
+  playTone(196.0, now, 0.24, 0.28);
+  playTone(220.0, now + 0.30, 0.24, 0.28);
+  playTone(261.6, now + 0.60, 0.48, 0.32);
+}}
+
+// --- SNOWFLAKES ---
+const flakes = Array.from({{ length: 60 }}, () => ({{
+  x: Math.random() * W,
+  y: Math.random() * H,
+  r: 2 + Math.random() * 3.5
+}}));
+
+let direction = 1;
+let phase = 0;
+let dancing = false;
+let danceFrames = 0;
+
+function handleTap(clientX, clientY) {{
+  initAudio();
+  const hitW = 120 * SCALE;
+  const hitH = 340 * SCALE;
+  if (Math.abs(clientX - santaX) < hitW && clientY > groundY - hitH && clientY < groundY + 30) {{
+    dancing = true;
+    danceFrames = 95;
+    playHoHoHo();
+  }}
+}}
+
+canvas.addEventListener('pointerdown', (e) => handleTap(e.clientX, e.clientY));
+
+function drawSanta(cx, gy, dir, ph, isDancing) {{
+  const s = SCALE;
+  const bob = Math.abs(Math.sin(ph)) * (isDancing ? 26 * s : 8 * s);
+  const tilt = Math.sin(ph * 1.4) * (isDancing ? 16 * s : 3 * s);
+  const yBase = gy - bob;
+  const swing = Math.sin(ph) * (isDancing ? 28 * s : 20 * s);
+
+  // Legs & Boots
+  [-1, 1].forEach((off, idx) => {{
+    const legX = cx + off * 18 * s + (idx === 0 ? swing : -swing);
+    const legY = yBase - 55 * s;
+    ctx.strokeStyle = '#c81423';
+    ctx.lineWidth = 18 * s;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx + off * 15 * s, legY);
+    ctx.lineTo(legX, yBase - 14 * s);
+    ctx.stroke();
+
+    ctx.fillStyle = '#19191e';
+    const bw = 28 * s, bh = 16 * s;
+    const bx = legX - (dir === 1 ? bw / 3 : (bw * 2) / 3);
+    ctx.beginPath();
+    ctx.roundRect(bx, yBase - bh, bw, bh, 5);
+    ctx.fill();
+  }});
+
+  // Coat Body
+  const bodyW = 120 * s, bodyH = 115 * s;
+  const bx = cx - bodyW / 2 + tilt * 0.3;
+  const by = yBase - 155 * s;
+  ctx.fillStyle = '#d71928';
+  ctx.beginPath();
+  ctx.ellipse(bx + bodyW / 2, by + bodyH / 2, bodyW / 2, bodyH / 2, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // White Trim
+  ctx.fillStyle = '#fafaff';
+  ctx.beginPath();
+  ctx.roundRect(bx + 6 * s, by + bodyH - 18 * s, bodyW - 12 * s, 18 * s, 8);
+  ctx.fill();
+  ctx.fillRect(bx + bodyW / 2 - 5 * s, by + 10 * s, 10 * s, bodyH - 20 * s);
+
+  // Belt & Buckle
+  const beltY = by + bodyH / 2 + 8 * s;
+  ctx.fillStyle = '#1e1e23';
+  ctx.fillRect(bx + 4 * s, beltY, bodyW - 8 * s, 16 * s);
+  ctx.strokeStyle = '#ffcd28';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(bx + bodyW / 2 - 13 * s, beltY - 3 * s, 26 * s, 22 * s);
+
+  // Arms
+  [-1, 1].forEach((side, idx) => {{
+    const sx = bx + bodyW / 2 + side * 46 * s;
+    const sy = by + 28 * s;
+    let hx, hy;
+    if (isDancing) {{
+      const waveY = Math.sin(ph * 1.8 + idx * Math.PI) * 38 * s;
+      hx = sx + side * 44 * s;
+      hy = sy - 38 * s + waveY;
+    }} else {{
+      const armSwing = (idx === 0 ? -swing : swing) * 0.9;
+      hx = sx + armSwing;
+      hy = sy + 48 * s;
+    }}
+    ctx.strokeStyle = '#d71928';
+    ctx.lineWidth = 16 * s;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.lineTo(hx, hy);
+    ctx.stroke();
+
+    ctx.fillStyle = '#fafaff';
+    ctx.beginPath();
+    ctx.arc(hx, hy, 11 * s, 0, Math.PI * 2);
+    ctx.fill();
+  }});
+
+  // Head / Face
+  const headCx = cx + tilt * 0.6;
+  const headCy = by - HEAD_SIZE * 0.42;
+  ctx.save();
+  ctx.translate(headCx, headCy);
+  if (isDancing) ctx.rotate((Math.sin(ph * 1.5) * 14 * Math.PI) / 180);
+  if (dir === -1) ctx.scale(-1, 1);
+  ctx.beginPath();
+  ctx.arc(0, 0, HEAD_SIZE / 2, 0, Math.PI * 2);
+  ctx.clip();
+  if (faceImg.complete && faceImg.naturalWidth > 0) {{
+    ctx.drawImage(faceImg, -HEAD_SIZE / 2, -HEAD_SIZE / 2, HEAD_SIZE, HEAD_SIZE);
+  }} else {{
+    ctx.fillStyle = '#ffdab9';
+    ctx.fill();
+  }}
+  ctx.restore();
+
+  // Chin Beard
+  ctx.fillStyle = '#fafaff';
+  ctx.beginPath();
+  ctx.moveTo(headCx - 32 * s, headCy + HEAD_SIZE * 0.40);
+  ctx.lineTo(headCx + 32 * s, headCy + HEAD_SIZE * 0.40);
+  ctx.lineTo(headCx + 20 * s, headCy + HEAD_SIZE * 0.62);
+  ctx.lineTo(headCx, headCy + HEAD_SIZE * 0.68);
+  ctx.lineTo(headCx - 20 * s, headCy + HEAD_SIZE * 0.62);
+  ctx.closePath();
+  ctx.fill();
+
+  // Santa Hat
+  const hatY = headCy - HEAD_SIZE * 0.36;
+  const tipX = headCx - dir * 55 * s + (isDancing ? Math.sin(ph * 2) * 14 * s : 0);
+  const tipY = hatY - 50 * s;
+  ctx.fillStyle = '#d71928';
+  ctx.beginPath();
+  ctx.moveTo(headCx - 52 * s, hatY);
+  ctx.lineTo(headCx + 52 * s, hatY);
+  ctx.lineTo(tipX, tipY);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#fafaff';
+  ctx.beginPath();
+  ctx.roundRect(headCx - 56 * s, hatY - 9 * s, 112 * s, 20 * s, 10);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(tipX, tipY, 14 * s, 0, Math.PI * 2);
+  ctx.fill();
+}}
+
+function loop() {{
+  ctx.fillStyle = '#122448';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.fillStyle = '#eef6ff';
+  ctx.fillRect(0, groundY - 10 * SCALE, W, H - groundY + 10 * SCALE);
+
+  ctx.fillStyle = '#ffffff';
+  flakes.forEach((f) => {{
+    f.y += f.r;
+    f.x += Math.sin(f.y * 0.02) * 0.8;
+    if (f.y > H) {{ f.y = 0; f.x = Math.random() * W; }}
+    ctx.beginPath();
+    ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+    ctx.fill();
+  }});
+
+  ctx.textAlign = 'center';
+  if (dancing) {{
+    phase += 0.25;
+    danceFrames--;
+    ctx.fillStyle = '#ffdc46';
+    ctx.font = `bold ${{Math.round(54 * SCALE)}}px system-ui, sans-serif`;
+    ctx.fillText('HO! HO! HO!', W / 2, H * 0.16);
+    if (danceFrames <= 0) dancing = false;
+  }} else {{
+    phase += 0.16;
+    santaX += 3.5 * SCALE * direction;
+    const margin = 105 * SCALE;
+    if (santaX > W - margin) direction = -1;
+    else if (santaX < margin) direction = 1;
+
+    ctx.fillStyle = '#dcebff';
+    ctx.font = `bold ${{Math.round(30 * SCALE)}}px system-ui, sans-serif`;
+    ctx.fillText('Tap Santa to Dance & Sing!', W / 2, H * 0.16);
+  }}
+
+  drawSanta(santaX, groundY, direction, phase, dancing);
+  requestAnimationFrame(loop);
+}}
+loop();
+</script>
+</body>
+</html>
+"""
+
+out_path = "/storage/emulated/0/Download/Dancing_Santa_Greeting.html"
+with open(out_path, "w", encoding="utf-8") as f:
+    f.write(html_template)
+
+print("SUCCESS! Saved shareable web greeting to:")
+print(out_path)
